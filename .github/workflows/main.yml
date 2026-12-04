@@ -1,0 +1,29 @@
+name: Build MIDDrum (Windows VST3)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --target MIDDrum_VST3 --parallel
+
+      - name: Collect plugin
+        shell: bash
+        run: |
+          mkdir out
+          cp -r "build/MIDDrum_artefacts/Release/VST3/MIDDrum.vst3" out/
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIDDrum-VST3-Windows
+          path: out
