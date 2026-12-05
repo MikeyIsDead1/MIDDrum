@@ -3,6 +3,19 @@
 
 class MIDDrumEditor;
 
+/** The dashed "+ add a sample" tile after the last drum. */
+class AddCell : public juce::Component
+{
+public:
+    std::function<void()> onClick;
+    void paint (juce::Graphics&) override;
+    void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override  { hover = false; repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override  { if (onClick && contains (e.getPosition())) onClick(); }
+private:
+    bool hover = false;
+};
+
 //==============================================================================
 /** Wobbly crayon look for knobs and buttons. */
 class CrayonLookAndFeel : public juce::LookAndFeel_V4
@@ -29,7 +42,6 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
-    void mouseDoubleClick (const juce::MouseEvent&) override;
 
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void fileDragEnter (const juce::StringArray&, int, int) override { dragOver = true; repaint(); }
@@ -41,6 +53,8 @@ public:
 
 private:
     void browse();
+    void rename();
+    void confirmRemove();
     void load (const juce::File&);
 
     MIDDrumProcessor& proc;
@@ -48,10 +62,11 @@ private:
     float flash = 0.0f;
     uint32_t lastHits = 0;
     bool dragOver = false;
-    juce::String lastNotesText, lastLearnText;
+    juce::String lastNotesText, lastLearnText, lastName;
 
     juce::Slider vol, pan, pitch;
     juce::ToggleButton mute { "M" }, solo { "S" }, learn { "LEARN" };
+    juce::TextButton loadBtn { "LOAD" }, renameBtn { "NAME" }, removeBtn { "X" };
     using SA = juce::AudioProcessorValueTreeState::SliderAttachment;
     using BA = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<SA> volA, panA, pitchA;
@@ -78,6 +93,7 @@ private:
     void timerCallback() override;
 
     void refresh();
+    void layoutCells();
     void refreshKitList();
     void loadKitFile (const juce::File&);
     void promptRelink (int numMissing);
@@ -91,6 +107,11 @@ private:
 
     MIDDrumProcessor& proc;
     CrayonLookAndFeel lnf;
+    juce::Viewport viewport;
+    juce::Component panel;
+    AddCell addCell;
+    uint32_t lastActiveMask = 0;
+    bool scrollToEnd = false;
     std::array<std::unique_ptr<DrumCell>, middrum::kNumSlots> cells;
 
     juce::ComboBox kitBox;

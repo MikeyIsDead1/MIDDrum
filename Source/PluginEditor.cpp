@@ -15,7 +15,10 @@ juce::Font crayon (float h, bool bold = true)
 juce::Colour drumColour (int slot)
 {
     static const juce::uint32 c[kNumSlots] = { 0xffe0463c, 0xff3a7bd5, 0xffe8b80c, 0xfff08a24,
-                                               0xff3bb04a, 0xff8e5bc7, 0xff1cb5b0, 0xffe85a9b };
+                                               0xff3bb04a, 0xff8e5bc7, 0xff1cb5b0, 0xffe85a9b,
+                                               // extras: sunny yellow first, then other happy colours
+                                               0xffffc928, 0xffff7fa8, 0xff54c8f0, 0xff7ed957,
+                                               0xffff9f45, 0xffa98bff, 0xff4fd6b0, 0xfff08080 };
     return juce::Colour (c[slot]);
 }
 
@@ -104,12 +107,23 @@ float textWidth (const juce::Font& f, const juce::String& s)
 
 /** each letter gets its own little tilt and bounce */
 void wonkyText (juce::Graphics& g, const juce::String& text, float x, float y, float h,
-                juce::Colour c, int seed, bool centred = false)
+                juce::Colour c, int seed, bool centred = false, float maxWidth = 0.0f)
 {
+    auto measure = [&text] (float height)
+    {
+        const auto font = crayon (height);
+        float t = 0.0f;
+        for (auto ch : text) t += textWidth (font, juce::String::charToString (ch)) + (ch == ' ' ? height * 0.3f : 0.0f);
+        return t;
+    };
+    float total = measure (h);
+    if (maxWidth > 0.0f && total > maxWidth)     // long names shrink to fit
+    {
+        h *= maxWidth / total;
+        total = measure (h);
+    }
     const auto f = crayon (h);
     juce::Random rnd (seed);
-    float total = 0.0f;
-    for (auto ch : text) total += textWidth (f, juce::String::charToString (ch)) + (ch == ' ' ? h * 0.3f : 0.0f);
     if (centred) x -= total * 0.5f;
 
     g.setFont (f);
@@ -240,7 +254,63 @@ void drawKick (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour col, in
     scribble (g, head, crayonBk, 3.0f);
 }
 
-void drawDrum (juce::Graphics& g, int slot, juce::Rectangle<float> r, int seed)
+/** the default picture for user-added samples: a wonky crayon smiley (opens its mouth when hit) */
+void drawSmiley (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour col, int seed, float flash)
+{
+    const float d = juce::jmin (r.getWidth(), r.getHeight()) * 0.95f;
+    const auto face = juce::Rectangle<float> (d, d).withCentre (r.getCentre());
+    const P c = face.getCentre();
+
+    auto ring = wobblyEllipse (face, seed, 3.0f);
+    g.setColour (col.withAlpha (0.55f));
+    g.fillPath (ring);
+    hatch (g, ring, col.darker (0.15f).withAlpha (0.55f), seed + 1, 9.0f);
+    scribble (g, ring, crayonBk, 3.5f);
+
+    // rosy cheeks
+    for (float sx : { -1.0f, 1.0f })
+    {
+        auto cheek = wobblyEllipse (juce::Rectangle<float> (d * 0.16f, d * 0.1f).withCentre ({ c.x + sx * d * 0.29f, c.y + d * 0.1f }), seed + 4 + (int) sx, 0.8f);
+        g.setColour (juce::Colour (0xffff7a8a).withAlpha (0.55f));
+        g.fillPath (cheek);
+    }
+
+    // eyes: two scribbled ovals with a highlight
+    for (float sx : { -1.0f, 1.0f })
+    {
+        auto eye = wobblyEllipse (juce::Rectangle<float> (d * 0.1f, d * 0.17f).withCentre ({ c.x + sx * d * 0.2f, c.y - d * 0.13f }), seed + 9 + (int) sx, 0.9f);
+        g.setColour (crayonBk);
+        g.fillPath (eye);
+        g.setColour (paper);
+        g.fillEllipse (c.x + sx * d * 0.2f - d * 0.018f, c.y - d * 0.19f, d * 0.04f, d * 0.05f);
+    }
+
+    // mouth: a smile, or an open "O!" when the sample plays
+    if (flash > 0.3f)
+    {
+        auto mouth = wobblyEllipse (juce::Rectangle<float> (d * 0.3f, d * 0.24f).withCentre ({ c.x, c.y + d * 0.26f }), seed + 14, 1.0f);
+        g.setColour (juce::Colour (0xff7a1f1f));
+        g.fillPath (mouth);
+        scribble (g, mouth, crayonBk, 3.0f);
+        g.setColour (juce::Colour (0xffff8a8a));
+        g.fillEllipse (c.x - d * 0.07f, c.y + d * 0.3f, d * 0.14f, d * 0.07f);
+    }
+    else
+    {
+        juce::Random rnd (seed + 20);
+        juce::Path smile;
+        for (int k = 0; k <= 10; ++k)
+        {
+            const float t = (float) k / 10.0f;
+            const float x = c.x - d * 0.27f + t * d * 0.54f;
+            const float y = c.y + d * 0.16f + std::sin (t * juce::MathConstants<float>::pi) * d * 0.17f + (rnd.nextFloat() - 0.5f) * 1.6f;
+            if (k == 0) smile.startNewSubPath (x, y); else smile.lineTo (x, y);
+        }
+        scribble (g, smile, crayonBk, 4.0f);
+    }
+}
+
+void drawDrum (juce::Graphics& g, int slot, juce::Rectangle<float> r, int seed, float flash = 0.0f)
 {
     const auto col = drumColour (slot);
     switch (slot)
@@ -253,7 +323,7 @@ void drawDrum (juce::Graphics& g, int slot, juce::Rectangle<float> r, int seed)
         case Tom2:      drawCylinder (g, r.withSizeKeepingCentre (r.getWidth() * 0.72f, r.getHeight() * 0.62f).translated (0, -4), col, seed, false); break;
         case Crash:     drawCymbal (g, r.withSizeKeepingCentre (r.getWidth() * 0.92f, r.getHeight() * 0.3f).translated (0, -22), col, seed, 22.0f); break;
         case Ride:      drawCymbal (g, r.withSizeKeepingCentre (r.getWidth() * 0.98f, r.getHeight() * 0.36f).translated (0, -18), col, seed, 34.0f); break;
-        default: break;
+        default:        drawSmiley (g, r.translated (0, 2), col, seed, flash); break;
     }
 }
 
@@ -363,6 +433,7 @@ DrumCell::DrumCell (MIDDrumProcessor& p, int s) : proc (p), slot (s)
         sl->setRotaryParameters (juce::MathConstants<float>::pi * 1.2f, juce::MathConstants<float>::pi * 2.8f, true);
         sl->setColour (juce::Slider::rotarySliderFillColourId, col);
         sl->setPopupDisplayEnabled (true, true, nullptr);
+        sl->setScrollWheelEnabled (false);          // so the mouse wheel scrolls the kit instead
         addAndMakeVisible (*sl);
     }
     volA   = std::make_unique<SA> (proc.apvts, id ("vol"),   vol);
@@ -375,6 +446,23 @@ DrumCell::DrumCell (MIDDrumProcessor& p, int s) : proc (p), slot (s)
     solo.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffffe14d));
     learn.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xff7fdc7f));
     for (auto* b : { &mute, &solo, &learn }) addAndMakeVisible (*b);
+
+    loadBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xffbfe3ff));
+    loadBtn.setTooltip ("Pick a sample file for this drum");
+    loadBtn.onClick = [this] { browse(); };
+    addAndMakeVisible (loadBtn);
+
+    if (slot >= kNumKit)
+    {
+        renameBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xffffe08a));
+        removeBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xffffb3b3));
+        renameBtn.setTooltip ("Name this sample");
+        removeBtn.setTooltip ("Remove this sample");
+        renameBtn.onClick = [this] { rename(); };
+        removeBtn.onClick = [this] { confirmRemove(); };
+        addAndMakeVisible (renameBtn);
+        addAndMakeVisible (removeBtn);
+    }
 
     muteA = std::make_unique<BA> (proc.apvts, id ("mute"), mute);
     soloA = std::make_unique<BA> (proc.apvts, id ("solo"), solo);
@@ -395,6 +483,9 @@ void DrumCell::resized()
     mute.setBounds  (202, y + 2,  64, 22);
     solo.setBounds  (202, y + 28, 64, 22);
     learn.setBounds (202, y + 54, 64, 22);
+    loadBtn.setBounds (getWidth() - 76, 190, 66, 22);
+    renameBtn.setBounds (getWidth() - 88, 8, 54, 22);
+    removeBtn.setBounds (getWidth() - 30, 8, 22, 22);
 }
 
 void DrumCell::tick()
@@ -416,6 +507,9 @@ void DrumCell::tick()
     const auto notes = proc.getNotesText (slot);
     if (notes != lastNotesText) { lastNotesText = notes; changed = true; }
 
+    const auto nm = proc.getSlotName (slot);
+    if (nm != lastName) { lastName = nm; changed = true; }
+
     if (changed) repaint();
 }
 
@@ -434,7 +528,7 @@ void DrumCell::paint (juce::Graphics& g)
     g.saveState();
     if (flash > 0.0f)
         g.addTransform (juce::AffineTransform::scale (1.0f + 0.07f * flash, 1.0f + 0.07f * flash, drumRect.getCentreX(), drumRect.getCentreY()));
-    drawDrum (g, slot, drumRect, seed);
+    drawDrum (g, slot, drumRect, seed, flash);
     g.restoreState();
 
     if (flash > 0.25f)
@@ -442,26 +536,29 @@ void DrumCell::paint (juce::Graphics& g)
         burst (g, drumRect.getCentre(), juce::jmin (drumRect.getWidth(), drumRect.getHeight()) * 0.58f, flash, seed, col.darker (0.2f));
         g.saveState();
         g.addTransform (juce::AffineTransform::rotation (-0.18f, area.getWidth() - 62.0f, 36.0f));
-        wonkyText (g, kDrums[slot].hitWord, area.getWidth() - 62.0f, 24.0f, 24.0f, juce::Colour (0xffd8281c).withAlpha (flash), seed, true);
+        wonkyText (g, kDrums[slot].hitWord, area.getWidth() - 62.0f, slot >= kNumKit ? 44.0f : 24.0f, 24.0f, juce::Colour (0xffd8281c).withAlpha (flash), seed, true);
         g.restoreState();
     }
 
     // name + midi notes
-    wonkyText (g, kDrums[slot].name, 12.0f, 8.0f, 28.0f, col.darker (0.35f), seed + 1);
+    if (slot >= kNumKit)
+        wonkyText (g, proc.getSlotName (slot), 12.0f, 8.0f, 26.0f, col.darker (0.5f), seed + 1, false, getWidth() - 12.0f - 100.0f);
+    else
+        wonkyText (g, kDrums[slot].name, 12.0f, 8.0f, 28.0f, col.darker (0.35f), seed + 1);
     g.setColour (crayonBk.withAlpha (0.7f));
     g.setFont (crayon (12.0f, false));
     g.drawText (lastNotesText.isEmpty() ? proc.getNotesText (slot) : lastNotesText,
                 juce::Rectangle<int> (14, 36, 200, 15), juce::Justification::centredLeft, true);
 
     // sample name / drop hint
-    const auto textArea = juce::Rectangle<int> (10, 190, getWidth() - 20, 22);
+    const auto textArea = juce::Rectangle<int> (8, 190, getWidth() - 88, 22);
     if (proc.slotIsMissing (slot))
     {
         g.setColour (juce::Colour (0xffd8281c));
         g.setFont (crayon (14.0f));
-        g.drawFittedText ("MISSING: " + proc.getSlotFile (slot).getFileName() + "  (double-click)",
+        g.drawFittedText ("MISSING: " + proc.getSlotFile (slot).getFileName(),
                           textArea, juce::Justification::centred, 1);
-        wonkyText (g, "?", area.getWidth() - 40.0f, 6.0f, 40.0f, juce::Colour (0xffd8281c), seed + 8, true);
+        wonkyText (g, "?", area.getWidth() - 40.0f, slot >= kNumKit ? 40.0f : 6.0f, 40.0f, juce::Colour (0xffd8281c), seed + 8, true);
     }
     else if (proc.slotHasSample (slot))
     {
@@ -503,21 +600,24 @@ void DrumCell::mouseDown (const juce::MouseEvent& e)
         m.addItem (1, "Load sample...");
         m.addItem (2, "Clear sample", proc.slotHasFile (slot));
         m.addItem (3, "Clear MIDI notes");
+        if (slot >= kNumKit)
+        {
+            m.addSeparator();
+            m.addItem (4, "Rename...");
+            m.addItem (5, "Remove this sample");
+        }
         m.showMenuAsync (juce::PopupMenu::Options(), [safe = juce::Component::SafePointer<DrumCell> (this)] (int r)
         {
             if (safe == nullptr) return;
             if (r == 1) safe->browse();
             if (r == 2) safe->proc.clearSlot (safe->slot);
             if (r == 3) safe->proc.clearNotes (safe->slot);
+            if (r == 4) safe->rename();
+            if (r == 5) safe->confirmRemove();
         });
         return;
     }
     proc.auditionSlot (slot);
-}
-
-void DrumCell::mouseDoubleClick (const juce::MouseEvent& e)
-{
-    if (e.y <= 212 && ! e.mods.isPopupMenu()) browse();
 }
 
 void DrumCell::browse()
@@ -531,6 +631,34 @@ void DrumCell::browse()
                               if (safe != nullptr && fc.getResult() != juce::File())
                                   safe->load (fc.getResult());
                           });
+}
+
+void DrumCell::rename()
+{
+    auto* aw = new juce::AlertWindow ("Name this sample", "Up to 14 characters - e.g. CLAP, COWBELL, FX 1",
+                                      juce::MessageBoxIconType::NoIcon, this);
+    aw->addTextEditor ("name", proc.getSlotName (slot));
+    aw->getTextEditor ("name")->setInputRestrictions (14);
+    aw->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    aw->enterModalState (true,
+                         juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<DrumCell> (this), aw] (int result)
+                         {
+                             if (result == 1 && safe != nullptr)
+                                 safe->proc.setSlotName (safe->slot, aw->getTextEditorContents ("name"));
+                         }),
+                         true);
+}
+
+void DrumCell::confirmRemove()
+{
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions::makeOptionsOkCancel (juce::MessageBoxIconType::QuestionIcon,
+                                      "Remove sample", "Remove \"" + proc.getSlotName (slot) + "\" from this kit?\n\nYour sample file is not touched.",
+                                      "Remove", "Cancel", this),
+                                  [safe = juce::Component::SafePointer<DrumCell> (this)] (int result)
+                                  {
+                                      if (safe != nullptr && result != 0) safe->proc.removeExtraSlot (safe->slot);
+                                  });
 }
 
 void DrumCell::load (const juce::File& f)
@@ -555,18 +683,56 @@ void DrumCell::filesDropped (const juce::StringArray& files, int, int)
 }
 
 //==============================================================================
+// AddCell
+//==============================================================================
+void AddCell::paint (juce::Graphics& g)
+{
+    const auto area = getLocalBounds().toFloat();
+    const auto col = juce::Colour (0xff3bb04a);
+
+    juce::Path dash;
+    juce::PathStrokeType (4.0f).createDashedStroke (dash, wobblyRect (area.reduced (14.0f), 777, 2.0f), std::array<float, 2> { 12.0f, 8.0f }.data(), 2);
+    g.setColour (hover ? col : crayonBk.withAlpha (0.45f));
+    g.fillPath (dash);
+
+    const P c (area.getCentreX(), area.getCentreY() - 14.0f);
+    const float s = hover ? 40.0f : 34.0f;
+    g.setColour (col.withAlpha (0.35f));
+    g.fillPath (wobblyEllipse (juce::Rectangle<float> (s * 2.6f, s * 2.6f).withCentre (c), 31, 2.5f));
+    scribble (g, wobblyLine ({ c.x - s, c.y }, { c.x + s, c.y }, 41), crayonBk, 7.0f);
+    scribble (g, wobblyLine ({ c.x, c.y - s }, { c.x, c.y + s }, 42), crayonBk, 7.0f);
+
+    wonkyText (g, "ADD A SAMPLE", area.getCentreX(), area.getCentreY() + 62.0f, 26.0f, col.darker (0.45f), 55, true);
+    g.setColour (crayonBk.withAlpha (0.6f));
+    g.setFont (crayon (13.0f, false));
+    g.drawText ("any sound you like - name it, draw a face on it", getLocalBounds().withTop ((int) area.getCentreY() + 94).withHeight (18),
+                juce::Justification::centred);
+}
+
+//==============================================================================
 // Editor
 //==============================================================================
 MIDDrumEditor::MIDDrumEditor (MIDDrumProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
     setLookAndFeel (&lnf);
 
-    // kit-like layout: cymbals + toms on top, hats / snare / kick below
+    // kit-like layout: cymbals + toms on top, hats / snare / kick below, then any extras the user adds
+    viewport.setViewedComponent (&panel, false);
+    viewport.setScrollBarsShown (true, false);
+    viewport.setScrollBarThickness (16);
+    viewport.setColour (juce::ScrollBar::thumbColourId, juce::Colour (0xffb9a98a));
+    addAndMakeVisible (viewport);
+
     for (int i = 0; i < kNumSlots; ++i)
     {
         cells[(size_t) i] = std::make_unique<DrumCell> (proc, i);
-        addAndMakeVisible (*cells[(size_t) i]);
+        panel.addChildComponent (*cells[(size_t) i]);
     }
+    addCell.onClick = [this]
+    {
+        if (proc.addExtraSlot() >= 0) scrollToEnd = true;
+    };
+    panel.addChildComponent (addCell);
 
     addAndMakeVisible (kitBox);
     kitBox.setTextWhenNothingSelected ("(kits...)");
@@ -607,7 +773,9 @@ MIDDrumEditor::MIDDrumEditor (MIDDrumProcessor& p) : AudioProcessorEditor (&p), 
     proc.addChangeListener (this);
     refreshKitList();
     refresh();
-    setSize (1100, 724);   // last: resized() needs everything above to exist
+    setResizeLimits (1116, 420, 1116, 1700);   // width fixed, height free
+    setResizable (true, true);
+    setSize (1116, 724);   // last: resized() needs everything above to exist
     startTimerHz (30);
 }
 
@@ -621,9 +789,7 @@ MIDDrumEditor::~MIDDrumEditor()
 
 void MIDDrumEditor::resized()
 {
-    const int order[kNumSlots] = { Crash, Tom1, Tom2, Ride, ClosedHat, OpenHat, Snare, Kick };
-    for (int n = 0; n < kNumSlots; ++n)
-        cells[(size_t) order[n]]->setBounds ((n % 4) * 275, 70 + (n / 4) * 312, 275, 312);
+    viewport.setBounds (0, 70, getWidth(), getHeight() - 70 - 32);
 
     kitBox.setBounds (292, 19, 170, 32);
     int x = 470;
@@ -634,7 +800,7 @@ void MIDDrumEditor::resized()
         x += w + 4;
     }
     mainMixBtn.setBounds (getWidth() - 128, 19, 118, 32);
-    fixBtn.setBounds (getWidth() - 220, getHeight() - 30, 210, 26);
+    fixBtn.setBounds (getWidth() - 250, getHeight() - 30, 210, 26);
 }
 
 void MIDDrumEditor::paint (juce::Graphics& g)
@@ -656,7 +822,7 @@ void MIDDrumEditor::paint (juce::Graphics& g)
     else
     {
         const int slot = proc.getSlotForNote (last);
-        s << last << (slot >= 0 ? juce::String (" = ") + kDrums[slot].name : juce::String (" (not mapped - use LEARN)"));
+        s << last << (slot >= 0 ? juce::String (" = ") + proc.getSlotName (slot) : juce::String (" (not mapped - use LEARN)"));
     }
     if (proc.getKitName().isNotEmpty()) s << "     kit: " << proc.getKitName();
 
@@ -667,14 +833,49 @@ void MIDDrumEditor::paint (juce::Graphics& g)
 
 void MIDDrumEditor::timerCallback()
 {
-    for (auto& c : cells) c->tick();
+    for (auto& c : cells) if (c->isVisible()) c->tick();
 
     const auto s = juce::String (proc.getLastNote()) + juce::String (proc.getKitName());
     if (s != lastFooter) { lastFooter = s; repaint (0, getHeight() - 32, getWidth(), 32); }
 }
 
+void MIDDrumEditor::layoutCells()
+{
+    const int kitOrder[kNumKit] = { Crash, Tom1, Tom2, Ride, ClosedHat, OpenHat, Snare, Kick };
+    int n = 0;
+    auto place = [&n] (juce::Component& comp)
+    {
+        comp.setBounds ((n % 4) * 275, (n / 4) * 312, 275, 312);
+        ++n;
+    };
+
+    for (int k : kitOrder) { cells[(size_t) k]->setVisible (true); place (*cells[(size_t) k]); }
+
+    for (int i = kNumKit; i < kNumSlots; ++i)
+    {
+        const bool on = proc.isSlotActive (i);
+        cells[(size_t) i]->setVisible (on);
+        if (on) place (*cells[(size_t) i]);
+    }
+
+    addCell.setVisible (proc.getNumActiveExtras() < kNumSlots - kNumKit);
+    if (addCell.isVisible()) place (addCell);
+
+    panel.setSize (1100, ((n + 3) / 4) * 312);
+}
+
 void MIDDrumEditor::refresh()
 {
+    uint32_t mask = 0;
+    for (int i = kNumKit; i < kNumSlots; ++i)
+        if (proc.isSlotActive (i)) mask |= (1u << i);
+    if (mask != lastActiveMask || panel.getHeight() == 0)
+    {
+        lastActiveMask = mask;
+        layoutCells();
+        if (scrollToEnd) { viewport.setViewPositionProportionately (0.0, 1.0); scrollToEnd = false; }
+    }
+
     fixBtn.setVisible (proc.getNumMissing() > 0);
     refreshKitList();
     repaint();

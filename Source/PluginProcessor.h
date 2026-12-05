@@ -7,8 +7,9 @@
 
 namespace middrum
 {
-constexpr int kNumSlots  = 8;
-constexpr int kMaxVoices = 48;
+constexpr int kNumSlots  = 16;   // 8 drawn drums + 8 user-added extras
+constexpr int kNumKit    = 8;    // the drawn drums
+constexpr int kMaxVoices = 64;
 
 enum Slot { Kick = 0, Snare, ClosedHat, OpenHat, Tom1, Tom2, Crash, Ride };
 
@@ -67,6 +68,15 @@ public:
     juce::File getSlotFile (int slot) const { return slots[(size_t) slot].file; }
     int getNumMissing() const;
 
+    //== Extra (user-added) samples ============================================
+    bool isSlotActive (int slot) const { return slots[(size_t) slot].active; }
+    bool isExtraSlot (int slot) const  { return slot >= middrum::kNumKit; }
+    juce::String getSlotName (int slot) const;
+    void setSlotName (int slot, const juce::String& newName);
+    int  getNumActiveExtras() const;
+    int  addExtraSlot();                    // returns the new slot, or -1 when all extras are in use
+    void removeExtraSlot (int slot);
+
     //== MIDI map (message thread) ==============================================
     juce::String getNotesText (int slot) const;
     std::vector<int> getSlotNotes (int slot) const { return slots[(size_t) slot].notes; }
@@ -105,6 +115,8 @@ private:
     {
         juce::File file;
         bool missing = false;
+        bool active = false;        // drawn drums are always active; extras only once added
+        juce::String name;          // extras only
         std::shared_ptr<const middrum::SampleData> data;   // message-thread copy
         std::vector<int> notes;
     };
@@ -128,6 +140,7 @@ private:
     std::shared_ptr<const middrum::SampleData> readSample (const juce::File&, juce::String& error);
     void rebuildNoteMap();
     void setDefaultNotes();
+    void deactivateExtra (int slot);
 
     juce::ValueTree buildKitTree (const juce::File& baseDir);
     int  applyKitTree (const juce::ValueTree&, const juce::File& baseDir);

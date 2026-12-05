@@ -11,20 +11,29 @@ const DrumInfo kDrums[kNumSlots] = {
     { "TOM 1",      "DUM!"    },
     { "TOM 2",      "DOOM!"   },
     { "CRASH",      "KRAASH!" },
-    { "RIDE",       "PING!"   }
+    { "RIDE",       "PING!"   },
+    { "EXTRA 1",    "POP!"    },
+    { "EXTRA 2",    "BOING!"  },
+    { "EXTRA 3",    "ZAP!"    },
+    { "EXTRA 4",    "BONK!"   },
+    { "EXTRA 5",    "BLIP!"   },
+    { "EXTRA 6",    "WHEE!"   },
+    { "EXTRA 7",    "DING!"   },
+    { "EXTRA 8",    "SPLAT!"  }
 };
 
-// Generic General MIDI drum map (what most drum MIDI files use). Several notes can share one drum.
-// Use LEARN on a drum to add any extra notes your MIDI uses.
+// Default MIDI map = the "GM Extended Core and X-Drums Generic" column of the Toontrack Drums default
+// MIDI mapping sheet (godprobe), plus the standard GM hat notes (42 closed, 44 pedal, 46 open).
+// Several notes can share one drum. Use LEARN on a drum to add any other note your MIDI uses.
 static const std::vector<int> kDefaultNotes[kNumSlots] = {
-    { 35, 36 },         // Kick: acoustic bass drum, bass drum 1
-    { 37, 38, 40 },     // Snare: side stick, acoustic snare, electric snare
-    { 42, 44 },         // Closed hat + pedal hat
-    { 46 },             // Open hat
-    { 50, 48, 47 },     // Tom 1: high tom, hi-mid tom, low-mid tom
-    { 45, 43, 41 },     // Tom 2: low tom, high floor tom, low floor tom
-    { 49, 57 },         // Crash 1, Crash 2
-    { 51, 53, 59 }      // Ride 1, ride bell, ride 2
+    { 35, 36 },                          // Kick: X-Kick, Kick
+    { 37, 38, 39, 40, 125, 126, 127 },   // Snare: sidestick, head, ruffs, rimshot, X-Snare head / rimshot / sidestick
+    { 42, 44, 122 },                     // Closed hat, pedal hat, X-Hats closed
+    { 46, 123, 124 },                    // Open hat, X-Hats half open / open
+    { 50, 48, 47 },                      // Tom 1: X-Tom rack/floor, racktom 1, racktom 2
+    { 45, 43, 41 },                      // Tom 2: racktom 3, floortom 1, floortom 2
+    { 49, 56, 57 },                      // Crash A, X-Crash, Crash B
+    { 51, 53, 59, 116, 117, 118 }        // Ride bow, ride bell, ride edge, X-Ride bow / bell / edge
 };
 } // namespace middrum
 
@@ -93,6 +102,11 @@ MIDDrumProcessor::MIDDrumProcessor()
     }
 
     mainMixP = apvts.getRawParameterValue ("mainmix");
+    for (int i = 0; i < kNumSlots; ++i)
+    {
+        slots[(size_t) i].active = i < kNumKit;
+        if (i >= kNumKit) slots[(size_t) i].name = "SAMPLE " + juce::String (i - kNumKit + 1);
+    }
     slotBuf.setSize (kNumSlots * 2, 1024);
     setDefaultNotes();
     startTimer (50);
@@ -376,6 +390,63 @@ int MIDDrumProcessor::getNumMissing() const
     return n;
 }
 
+juce::String MIDDrumProcessor::getSlotName (int slot) const
+{
+    const auto& s = slots[(size_t) slot];
+    return (slot >= kNumKit && s.name.isNotEmpty()) ? s.name : juce::String (kDrums[slot].name);
+}
+
+void MIDDrumProcessor::setSlotName (int slot, const juce::String& newName)
+{
+    if (slot < kNumKit) return;
+    auto n = newName.trim().substring (0, 14);
+    slots[(size_t) slot].name = n.isEmpty() ? "SAMPLE " + juce::String (slot - kNumKit + 1) : n;
+    sendChangeMessage();
+}
+
+int MIDDrumProcessor::getNumActiveExtras() const
+{
+    int n = 0;
+    for (int i = kNumKit; i < kNumSlots; ++i) if (slots[(size_t) i].active) ++n;
+    return n;
+}
+
+int MIDDrumProcessor::addExtraSlot()
+{
+    for (int i = kNumKit; i < kNumSlots; ++i)
+        if (! slots[(size_t) i].active)
+        {
+            slots[(size_t) i].active = true;
+            slots[(size_t) i].name = "SAMPLE " + juce::String (i - kNumKit + 1);
+            sendChangeMessage();
+            return i;
+        }
+    return -1;
+}
+
+void MIDDrumProcessor::deactivateExtra (int slot)
+{
+    if (slot < kNumKit) return;
+    if (learnSlot.load() == slot) learnSlot.store (-1);
+
+    auto& s = slots[(size_t) slot];
+    s.active = false;
+    s.notes.clear();
+    s.name = "SAMPLE " + juce::String (slot - kNumKit + 1);
+    clearSlot (slot);
+    rebuildNoteMap();
+
+    for (const char* prefix : { "vol", "pan", "pitch", "mute", "solo" })
+        if (auto* p = apvts.getParameter (slotId (prefix, slot)))
+            p->setValueNotifyingHost (p->getDefaultValue());
+}
+
+void MIDDrumProcessor::removeExtraSlot (int slot)
+{
+    deactivateExtra (slot);
+    sendChangeMessage();
+}
+
 void MIDDrumProcessor::timerCallback()
 {
     applyPendingLearn();
@@ -390,8 +461,17 @@ void MIDDrumProcessor::timerCallback()
 //==============================================================================
 void MIDDrumProcessor::setDefaultNotes()
 {
-    for (int i = 0; i < kNumSlots; ++i)
+    for (int i = 0; i < kNumKit; ++i)
         slots[(size_t) i].notes = kDefaultNotes[i];
+
+    // extras keep their own learned notes, except any that clash with the drum defaults
+    for (int i = kNumKit; i < kNumSlots; ++i)
+        for (int k = 0; k < kNumKit; ++k)
+            for (int n : kDefaultNotes[k])
+            {
+                auto& v = slots[(size_t) i].notes;
+                v.erase (std::remove (v.begin(), v.end(), n), v.end());
+            }
     rebuildNoteMap();
 }
 
@@ -399,7 +479,8 @@ void MIDDrumProcessor::rebuildNoteMap()
 {
     for (auto& n : noteToSlot) n.store (-1);
     for (int i = 0; i < kNumSlots; ++i)
-        for (int note : slots[(size_t) i].notes)
+        if (slots[(size_t) i].active)
+            for (int note : slots[(size_t) i].notes)
             if (juce::isPositiveAndBelow (note, 128))
                 noteToSlot[(size_t) note].store (i);
 }
@@ -481,6 +562,11 @@ juce::ValueTree MIDDrumProcessor::buildKitTree (const juce::File& baseDir)
         t.setProperty ("index", i, nullptr);
         t.setProperty ("path", s.file == juce::File() ? juce::String() : s.file.getFullPathName(), nullptr);
         t.setProperty ("name", s.file.getFileName(), nullptr);
+        if (i >= kNumKit)
+        {
+            t.setProperty ("active", s.active, nullptr);
+            t.setProperty ("slotName", s.name, nullptr);
+        }
 
         if (baseDir != juce::File() && s.file != juce::File() && s.file.isAChildOf (baseDir))
             t.setProperty ("rel", s.file.getRelativePathFrom (baseDir).replaceCharacter ('\\', '/'), nullptr);
@@ -504,6 +590,7 @@ int MIDDrumProcessor::applyKitTree (const juce::ValueTree& tree, const juce::Fil
     if (params.isValid())
         apvts.replaceState (params);
 
+    std::array<bool, kNumSlots> seen {};
     auto list = tree.getChildWithName ("SLOTS");
     if (list.isValid())
     {
@@ -511,6 +598,16 @@ int MIDDrumProcessor::applyKitTree (const juce::ValueTree& tree, const juce::Fil
         {
             const int i = (int) t.getProperty ("index", -1);
             if (! juce::isPositiveAndBelow (i, kNumSlots)) continue;
+            seen[(size_t) i] = true;
+
+            if (i >= kNumKit)
+            {
+                if (! (bool) t.getProperty ("active", false)) { deactivateExtra (i); continue; }
+                slots[(size_t) i].active = true;
+                slots[(size_t) i].name = t.getProperty ("slotName").toString();
+                if (slots[(size_t) i].name.isEmpty())
+                    slots[(size_t) i].name = "SAMPLE " + juce::String (i - kNumKit + 1);
+            }
 
             // notes
             auto& notes = slots[(size_t) i].notes;
@@ -541,6 +638,9 @@ int MIDDrumProcessor::applyKitTree (const juce::ValueTree& tree, const juce::Fil
             loadSample (i, f);
         }
     }
+    for (int i = kNumKit; i < kNumSlots; ++i)       // a kit that doesn't mention an extra doesn't use it
+        if (! seen[(size_t) i]) deactivateExtra (i);
+
     rebuildNoteMap();
     sendChangeMessage();
     return getNumMissing();
